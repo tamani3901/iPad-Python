@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Python Pad</title>
+<style>
+:root{--bg:#eef1f6;--panel:#fff;--ink:#17233a;--line:#c9d1e0;--blue:#2f62a8;--yellow:#ffd54a;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#101827;--panel:#19243a;--ink:#e8edf7;--line:#34435f;--blue:#8ab4f8;color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;padding:env(safe-area-inset-top) 12px env(safe-area-inset-bottom);background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:900px;margin:auto}
+h1{font-size:22px;margin:12px 0 4px;border-bottom:4px solid var(--yellow)}
+h2{font-size:16px;margin:16px 0 6px}
+.bar{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
+button,.btn{font:inherit;padding:10px 14px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--ink);cursor:pointer}
+#run{background:var(--yellow);color:#17233a;font-weight:700;border-color:var(--yellow)}
+button:disabled{opacity:.5}
+textarea,pre{width:100%;margin:0;padding:12px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--ink);font:16px/1.5 ui-monospace,Menlo,monospace}
+textarea{height:42vh;resize:vertical;white-space:pre;tab-size:4}
+pre{min-height:90px;max-height:40vh;overflow:auto;white-space:pre-wrap}
+.file{display:flex;gap:8px;align-items:center;margin-bottom:6px}
+.file span{flex:1;word-break:break-all}
+img{max-width:100%;background:#fff;margin-top:8px}
+input[type=file]{display:none}
+#pkg{flex:1;min-width:0;font:inherit;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--ink)}
+</style>
+</head>
+<body>
+<main>
+<h1>Python Pad</h1>
+<div id="status">Pythonを読み込み中…</div>
+<div class="bar">
+  <button id="run" disabled>▶ 実行</button>
+  <button id="tab">字下げ</button>
+  <label class="btn">コードを開く<input type="file" id="open" accept=".py,.txt"></label>
+  <button id="save">コードを保存</button>
+  <button id="reset">コードを消去</button>
+</div>
+<textarea id="code" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false">import matplotlib.pyplot as plt
+
+with open("hello.txt", "w") as f:
+    f.write("こんにちは、iPad！\n")
+
+print(open("hello.txt").read())
+
+plt.plot([1, 4, 9, 16])
+plt.show()
+</textarea>
+<h2>ライブラリ</h2>
+<div class="bar"><input id="pkg" placeholder="例: sympy" autocapitalize="off" autocorrect="off" spellcheck="false"><button id="install" disabled>インストール</button><button id="forget">一覧を消す</button></div>
+<div id="pkgs"></div>
+<h2>出力</h2>
+<pre id="out"></pre>
+<div id="plots"></div>
+<div id="made"></div>
+<h2>ファイル</h2>
+<div class="bar"><label class="btn">ファイルをインポート<input type="file" id="imp" multiple disabled></label></div>
+<div class="bar"><button id="delSel" disabled>選択したファイルを削除</button><button id="delAll" disabled>すべてのファイルを削除</button></div>
+<div id="files"></div>
+</main>
+<script src="https://cdn.jsdelivr.net/pyodide/v0.27.7/full/pyodide.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const code=$('code'),out=$('out');
+let py;
+try{const s=localStorage.getItem('pypad');if(s!==null)code.value=s}catch(e){}
+code.oninput=()=>{try{localStorage.setItem('pypad',code.value)}catch(e){}};
+
+const log=t=>{out.textContent+=t+'\n';out.scrollTop=out.scrollHeight};
+const sync=load=>new Promise(r=>py.FS.syncfs(load,e=>{if(e)log('ファイル保存エラー: '+e);r()}));
+
+function download(data,name){
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([data],{type:'application/octet-stream'}));
+  a.download=name;document.body.append(a);a.click();a.remove();
+  setTimeout(()=>URL.revokeObjectURL(a.href),60000);
+}
+
+async function saveFile(data,name){
+  const f=new File([data],name,{type:/\.(txt|py|md|log)$/i.test(name)?'text/plain':/\.csv$/i.test(name)?'text/csv':/\.png$/i.test(name)?'image/png':'application/octet-stream'});
+  if(navigator.maxTouchPoints>1&&navigator.canShare&&navigator.canShare({files:[f]})){
+    try{await navigator.share({files:[f]});return}catch(e){if(e.name==='AbortError')return}
+  }
+  download(data,name);
+}
+function walk(dir='/work',list=[]){
+  for(const n of py.FS.readdir(dir)){
+    if(n==='.'||n==='..')continue;
+    const p=dir+'/'+n;
+    if(py.FS.isDir(py.FS.stat(p).mode))walk(p,list);else list.push(p.slice(6));
+  }
+  return list;
+}
+const base=n=>n.split('/').pop();
+function stamps(){
+  const m={};
+  for(const n of walk()){
+    const st=py.FS.stat('/work/'+n);
+    m[n]=st.mtime.getTime()+':'+st.size;
+  }
+  return m;
+}
+function showMade(before){
+  for(const [n,v] of Object.entries(stamps())){
+    if(before[n]===v)continue;
+    const b=document.createElement('button');
+    b.textContent=n+' を保存';
+    b.onclick=()=>saveFile(py.FS.readFile('/work/'+n),base(n));
+    $('made').append(b,' ');
+  }
+}
+
+function refresh(){
+  const box=$('files');box.textContent='';
+  for(const n of walk()){
+    const p='/work/'+n;
+    const row=document.createElement('div');row.className='file';
+    const s=document.createElement('span');s.textContent=n;
+    const d=document.createElement('button');d.textContent='保存';
+    d.onclick=()=>saveFile(py.FS.readFile(p),base(n));
+    const r=document.createElement('button');r.textContent='名前変更';
+    r.onclick=async()=>{
+      const t=(prompt('新しい名前',n)||'').trim();if(!t||t===n)return;
+      try{py.FS.rename(p,'/work/'+t)}catch(e){log('名前を変更できませんでした: '+t)}
+      await sync(false);refresh();
+    };
+    const x=document.createElement('button');x.textContent='削除';
+    let armed=false;
+    x.onclick=async()=>{
+      if(!armed){armed=true;x.textContent='もう一度で削除';return}
+      py.FS.unlink(p);await sync(false);refresh();
+    };
+    const c=document.createElement('input');c.type='checkbox';c.value=n;c.style.cssText='width:22px;height:22px';
+    row.append(c,s,d,r,x);box.append(row);
+  }
+  if(!box.children.length)box.textContent='まだファイルはありません。';
+}
+
+let pkgs=[];
+try{pkgs=JSON.parse(localStorage.getItem('pypad-pkgs'))||[]}catch(e){}
+function showPkgs(){$('pkgs').textContent=pkgs.length?'追加済み: '+pkgs.join(', '):'';try{localStorage.setItem('pypad-pkgs',JSON.stringify(pkgs))}catch(e){}}
+async function install(n){
+  await py.loadPackage('micropip');
+  const m=py.pyimport('micropip');
+  try{await m.install(n)}finally{m.destroy()}
+}
+const busy=b=>{$('run').disabled=$('install').disabled=$('delSel').disabled=$('delAll').disabled=b};
+$('install').onclick=async()=>{
+  const n=$('pkg').value.trim();if(!n)return;
+  busy(true);$('status').textContent=n+' をインストール中…';
+  try{
+    await install(n);
+    if(!pkgs.includes(n))pkgs.push(n);
+    showPkgs();$('pkg').value='';$('status').textContent=n+' をインストールしました';
+  }catch(e){log(e.message);$('status').textContent=n+' はインストールできませんでした（出力欄を確認）'}
+  busy(false);
+};
+$('forget').onclick=()=>{pkgs=[];showPkgs()};
+
+window.showPlot=b64=>{const i=new Image();i.src='data:image/png;base64,'+b64;$('plots').append(i)};
+
+(async()=>{
+  try{
+    py=await loadPyodide();
+    py.setStdout({batched:log});py.setStderr({batched:log});
+    py.FS.mkdir('/work');
+    py.FS.mount(py.FS.filesystems.IDBFS,{},'/work');
+    await sync(true);
+    py.runPython('import os\nos.chdir("/work")\nos.environ["MPLBACKEND"]="AGG"');
+    refresh();
+    for(const n of pkgs){$('status').textContent=n+' を準備中…';try{await install(n)}catch(e){log(n+' の再インストールに失敗しました')}}
+    showPkgs();
+    $('imp').disabled=false;busy(false);
+    $('status').textContent='準備OK';
+  }catch(e){$('status').textContent='読み込み失敗。ネット接続を確認して再読み込みしてください。';log(e)}
+})();
+
+$('run').onclick=async()=>{
+  busy(true);out.textContent='';$('plots').textContent='';$('made').textContent='';
+  const before=stamps();
+  $('status').textContent='実行中…（画像処理は少し時間がかかります）';
+  await new Promise(r=>setTimeout(r,50));
+  try{
+    await py.loadPackagesFromImports(code.value,{messageCallback:()=>{}});
+    if(/matplotlib/.test(code.value)){
+      py.runPython(`
+import io, base64, js, matplotlib.pyplot as plt
+def _show(*a, **k):
+    for n in plt.get_fignums():
+        b = io.BytesIO()
+        plt.figure(n).savefig(b, format="png")
+        js.showPlot(base64.b64encode(b.getvalue()).decode())
+    plt.close("all")
+plt.show = _show
+`);
+    }
+    const g=py.toPy({__name__:'__main__'});
+    try{await py.runPythonAsync(code.value,{globals:g})}finally{g.destroy()}
+  }catch(e){log(e.message)}
+  await sync(false);refresh();showMade(before);
+  $('status').textContent='完了';busy(false);
+};
+
+$('imp').onchange=async e=>{
+  for(const f of e.target.files)py.FS.writeFile('/work/'+f.name,new Uint8Array(await f.arrayBuffer()));
+  await sync(false);refresh();e.target.value='';
+};
+$('open').onchange=async e=>{
+  const f=e.target.files[0];if(!f)return;
+  code.value=await f.text();code.oninput();e.target.value='';
+};
+// 1回目で確認表示、3秒以内の2回目で実行
+function confirmTap(b,action){
+  const label=b.textContent;let t;
+  b.onclick=async()=>{
+    if(t){clearTimeout(t);t=null;b.textContent=label;await action();return}
+    b.textContent='もう一度押すと実行';
+    t=setTimeout(()=>{t=null;b.textContent=label},3000);
+  };
+}
+function prune(dir){
+  for(const n of py.FS.readdir(dir)){
+    if(n==='.'||n==='..')continue;
+    const p=dir+'/'+n;
+    if(py.FS.isDir(py.FS.stat(p).mode)){prune(p);if(py.FS.readdir(p).length===2)py.FS.rmdir(p)}
+  }
+}
+async function removeFiles(names){
+  for(const n of names)py.FS.unlink('/work/'+n);
+  prune('/work');
+  $('made').textContent='';
+  await sync(false);refresh();
+}
+confirmTap($('delSel'),()=>removeFiles([...$('files').querySelectorAll('input:checked')].map(c=>c.value)));
+confirmTap($('delAll'),()=>removeFiles(walk()));
+confirmTap($('reset'),()=>{code.value='';code.oninput()});
+$('save').onclick=()=>download(code.value,'main.py');
+function indent(){code.setRangeText('    ',code.selectionStart,code.selectionEnd,'end');code.focus();code.oninput()}
+$('tab').onclick=indent;
+code.onkeydown=e=>{if(e.key==='Tab'){e.preventDefault();indent()}};
+</script>
+</body>
+</html>
